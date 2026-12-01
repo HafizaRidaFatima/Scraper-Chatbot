@@ -1,0 +1,175 @@
+# Scraper Website Chatbot
+
+## 1. Project Name
+
+**Scraper Website Chatbot** is a web app that crawls website content, indexes it,
+and lets signed-in users ask questions about that content.
+
+## 2. Features
+
+- User sign-up and login with password hashing and JWT authentication.
+- Crawl one page (`specific`) or linked pages across a site (`whole`).
+- Extract readable page text, titles, headings, email addresses, phone numbers,
+  social links, and footer details.
+- Split text into overlapping chunks and create 384-dimensional embeddings.
+- Answer questions with semantic vector search, cross-encoder reranking, and a
+  Groq-hosted language model.
+- View indexed pages and chat history; extract requested site metadata.
+- Optional Playwright Chromium crawling for JavaScript-heavy sites.
+
+Chat uses semantic search, not hybrid keyword/vector search. The standalone
+scraper menu has a separate simple keyword search.
+
+## 3. Architecture and Schema
+
+### Architecture
+![c:\Users\HP\Downloads\Architecture of scrapper.drawio.png]
+
+
+### Database schema
+
+![Diagram](c:\Users\HP\Downloads\SQL.drawio (3).png)
+## 4. Tech Stack
+
+| Area | Technology |
+| --- | --- |
+| Frontend | Streamlit |
+| API | FastAPI |
+| Database | PostgreSQL, SQLAlchemy, pgvector |
+| Authentication | PyJWT, Passlib, bcrypt |
+| Scraping and extraction | HTTPX, BeautifulSoup, Trafilatura |
+| JavaScript-enabled crawling | Playwright with Chromium (optional) |
+| Embeddings | Sentence Transformers, `all-MiniLM-L6-v2` (384 dimensions) |
+| Reranking | Sentence Transformers, `cross-encoder/ms-marco-MiniLM-L-6-v2` |
+| Answer generation | Groq API |
+
+## 5. Installation Steps
+
+### Requirements
+
+- Python and pip
+- PostgreSQL with the pgvector extension installed
+- A Groq API key
+
+Run these commands in PowerShell from the project root:
+
+```powershell
+py -m venv venv
+.\venv\Scripts\Activate.ps1
+python -m pip install --upgrade pip
+pip install -r requirements.txt
+```
+
+Create a `.env` file in the project root:
+
+```dotenv
+postgresql_url=postgresql+psycopg://USER:PASSWORD@localhost:5432/DATABASE
+jwt_secret_key_here=replace-with-a-long-random-secret
+groq_api_key=your-groq-api-key
+
+# Optional settings
+groq_model=openai/gpt-oss-20b
+groq_fallback_api_key=your-fallback-api-key
+groq_fallback_model=your-fallback-model
+API_BASE_URL=http://127.0.0.1:8000
+```
+
+The app enables the PostgreSQL `vector` extension during backend startup. If the
+database user cannot create extensions, ask the database administrator to enable
+pgvector first. Keep `.env` private and never commit real credentials.
+
+For JavaScript-heavy sites, install the Chromium browser:
+
+```powershell
+python -m playwright install chromium
+```
+
+Then set `USE_BROWSER = True` in `backend/scraper/choose_mode.py` to use it.
+
+## 6. Usage
+
+Open two PowerShell terminals in the project root and activate the virtual
+environment in each.
+
+Terminal 1 - start the backend:
+
+```powershell
+uvicorn backend.main:app --reload
+```
+
+Terminal 2 - start the frontend:
+
+```powershell
+python -m streamlit run frontend\app.py
+```
+
+Open `http://localhost:8501` in your browser, create an account, and log in.
+Add a website to crawl; when its status is `ready`, select it and ask questions.
+The API documentation is available at `http://127.0.0.1:8000/docs`.
+
+The frontend crawls a whole site by default. To run the standalone scraper
+instead, use this command from the project root:
+
+```powershell
+python -m backend.scraper.choose_mode
+```
+
+The standalone scraper offers contact extraction, page names, full text, and
+keyword search.
+
+## 7. Folder Structure
+
+```text
+.
+├── .env                              # Local settings and secrets (do not commit)
+├── .gitignore                        # Files excluded from Git
+├── requirements.txt                  # Python dependencies
+├── README.md                         # Project documentation
+├── frontend/
+│   └── app.py                        # Streamlit user interface
+├── backend/
+│   ├── __init__.py
+│   ├── auth.py                       # Password hashing and JWT authentication
+│   ├── main.py                       # FastAPI app, startup, and router registration
+│   ├── config/
+│   │   ├── __init__.py
+│   │   └── settings.py               # Loads environment settings
+│   ├── database/
+│   │   ├── __init__.py
+│   │   ├── connection.py             # SQLAlchemy engine and sessions
+│   │   └── models.py                 # Database table models
+│   ├── ingestion/
+│   │   ├── __init__.py
+│   │   ├── chunks.py                 # Splits extracted text into chunks
+│   │   ├── embeddings.py             # Creates text embeddings
+│   │   └── vector_store.py           # Saves and searches vectors in pgvector
+│   ├── query/
+│   │   ├── __init__.py
+│   │   ├── answer.py                 # Builds context and requests LLM answers
+│   │   ├── rerank.py                 # Reranks retrieved chunks
+│   │   └── retrieve.py               # Retrieves relevant site chunks
+│   ├── routes/
+│   │   ├── __init__.py
+│   │   ├── chat.py                   # Chat jobs and chat responses
+│   │   ├── history.py                # Chat history endpoint
+│   │   ├── login.py                  # Signup and login endpoints
+│   │   └── scraper.py                # Scraping, site, and metadata endpoints
+│   ├── schemas/
+│   │   ├── __init__.py
+│   │   ├── chat.py                   # Chat request/response schemas
+│   │   ├── history.py                # History response schema
+│   │   ├── login.py                  # Authentication schemas
+│   │   └── scraper.py                # Scraper and site schemas
+│   └── scraper/
+│       ├── __init__.py
+│       ├── choose_mode.py            # Selects crawler and exposes scraper flow
+│       ├── chromium.py               # Optional Playwright crawler
+│       ├── extractor.py              # Extracts text and contact details
+│       ├── fetcher.py                # HTTP crawler and link discovery
+│       └── text_identify.py          # Cleans and identifies readable page text
+```
+
+## 8. License
+
+No license has been specified for this project yet. Add a `LICENSE` file to
+choose and document the terms for using, modifying, and distributing it.
