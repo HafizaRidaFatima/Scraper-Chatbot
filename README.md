@@ -21,14 +21,13 @@ Chat uses semantic search, not hybrid keyword/vector search. The standalone
 scraper menu has a separate simple keyword search.
 
 ## 3. Architecture and Schema
+## Architecture
 
-### Architecture
-![c:\Users\HP\Downloads\Architecture of scrapper.drawio.png]
+![Architecture Diagram](docs/architecture.png)
 
+## Database Diagram
 
-### Database schema
-
-![Diagram](c:\Users\HP\Downloads\SQL.drawio (3).png)
+![Database Diagram](docs/database.png)
 ## 4. Tech Stack
 
 | Area | Technology |
