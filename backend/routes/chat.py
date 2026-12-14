@@ -11,7 +11,12 @@ from backend.database.models import (
     site as Site,
     user as User,
 )
-from backend.schemas.chat import ChatJobCreated, ChatJobStatus, ChatRequest
+from backend.schemas.chat import (
+    ChatJobCreated,
+    ChatJobStatus,
+    ChatRequest,
+    ChatResponse,
+)
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
@@ -92,7 +97,7 @@ def _process_chat_job(job_id: int) -> None:
             for record in reversed(history_records)
         ]
 
-        from backend.query.answer import answer
+        from backend.query.answer import answer, small_talk_response
         from backend.query.rerank import rerank
         from backend.query.retrieve import (
             is_site_overview_question,
@@ -100,20 +105,24 @@ def _process_chat_job(job_id: int) -> None:
             retrieve_all,
         )
 
-        if is_site_overview_question(job.question):
-            chunks = retrieve_all(db, job.site_id)
+        small_talk = small_talk_response(job.question)
+        if small_talk is not None:
+            result = ChatResponse(answer=small_talk, sources=[])
         else:
-            chunks = rerank(
-                job.question,
-                retrieve(db, job.site_id, job.question),
-            )
-        if not chunks:
-            raise LookupError(
-                "No readable website content is indexed. Re-scrape the website "
-                "and make sure it contains accessible text."
-            )
+            if is_site_overview_question(job.question):
+                chunks = retrieve_all(db, job.site_id)
+            else:
+                chunks = rerank(
+                    job.question,
+                    retrieve(db, job.site_id, job.question),
+                )
+            if not chunks:
+                raise LookupError(
+                    "No readable website content is indexed. Re-scrape the website "
+                    "and make sure it contains accessible text."
+                )
 
-        result = answer(db, job.site_id, job.question, chunks, history)
+            result = answer(db, job.site_id, job.question, chunks, history)
         db.add_all(
             [
                 ChatHistory(

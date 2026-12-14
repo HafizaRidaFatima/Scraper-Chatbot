@@ -15,7 +15,7 @@ import time
 
 from livekit import agents
 from livekit.agents import Agent, AgentSession, JobContext, JobProcess, WorkerOptions
-from livekit.plugins import deepgram, groq, silero
+from livekit.plugins import deepgram, groq, noise_cancellation, silero
 
 from backend.config.settings import LIVEKIT_AGENT_NAME
 from backend.ingestion.embeddings import embed
@@ -181,16 +181,13 @@ async def entrypoint(ctx: JobContext):
     )
     _attach_debug_logging(session)
 
-    # Noise cancellation (BVC) testing ke liye band hai.
-    # Jab voice sahi chal jaye, to dobara lagane ke liye:
-    #   from livekit.plugins import noise_cancellation
-    #   audio_input=agents.room_io.AudioInputOptions(
-    #       noise_cancellation=lambda params: noise_cancellation.BVC(),
-    #   )
     await session.start(
         room=ctx.room,
         agent=RagAgent(site_id),
         room_options=agents.room_io.RoomOptions(
+            audio_input=agents.room_io.AudioInputOptions(
+                noise_cancellation=lambda params: noise_cancellation.BVC(),
+            ),
             text_output=agents.room_io.TextOutputOptions(),
         ),
     )
