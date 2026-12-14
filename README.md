@@ -14,6 +14,8 @@ and lets signed-in users ask questions about that content.
 - Split text into overlapping chunks and create 384-dimensional embeddings.
 - Answer questions with semantic vector search, cross-encoder reranking, and a
   Groq-hosted language model.
+- Live voice conversations with LiveKit, Deepgram speech recognition, and
+  spoken answers.
 - View indexed pages and chat history; extract requested site metadata.
 - Optional Playwright Chromium crawling for JavaScript-heavy sites.
 
@@ -41,6 +43,7 @@ scraper menu has a separate simple keyword search.
 | Embeddings | Sentence Transformers, `all-MiniLM-L6-v2` (384 dimensions) |
 | Reranking | Sentence Transformers, `cross-encoder/ms-marco-MiniLM-L-6-v2` |
 | Answer generation | Groq API |
+| Voice interaction | Browser Web Speech API (speech recognition and synthesis) |
 
 ## 5. Installation Steps
 
@@ -49,6 +52,8 @@ scraper menu has a separate simple keyword search.
 - Python and pip
 - PostgreSQL with the pgvector extension installed
 - A Groq API key
+- LiveKit project URL, API key, and API secret
+- A Deepgram API key for speech recognition and speech generation
 
 Run these commands in PowerShell from the project root:
 
@@ -65,17 +70,24 @@ Create a `.env` file in the project root:
 postgresql_url=postgresql+psycopg://USER:PASSWORD@localhost:5432/DATABASE
 jwt_secret_key_here=replace-with-a-long-random-secret
 groq_api_key=your-groq-api-key
+LIVEKIT_URL=wss://your-livekit-project.livekit.cloud
+LIVEKIT_API_KEY=your-livekit-api-key
+LIVEKIT_API_SECRET=your-livekit-api-secret
+DEEPGRAM_API_KEY=your-deepgram-api-key
 
 # Optional settings
 groq_model=openai/gpt-oss-20b
 groq_fallback_api_key=your-fallback-api-key
 groq_fallback_model=your-fallback-model
 API_BASE_URL=http://127.0.0.1:8000
+EMBEDDING_NUM_THREADS=1
 ```
 
 The app enables the PostgreSQL `vector` extension during backend startup. If the
 database user cannot create extensions, ask the database administrator to enable
-pgvector first. Keep `.env` private and never commit real credentials.
+pgvector first. Backend startup also creates a cosine HNSW index for vector
+search; the first index build may take extra time on a large database. Keep
+`.env` private and never commit real credentials.
 
 For JavaScript-heavy sites, install the Chromium browser:
 
@@ -104,6 +116,16 @@ python -m streamlit run frontend\app.py
 
 Open `http://localhost:8501` in your browser, create an account, and log in.
 Add a website to crawl; when its status is `ready`, select it and ask questions.
+For voice interaction, start the LiveKit voice agent in a third terminal:
+
+```powershell
+python -m backend.voice.agent dev
+```
+
+Then tap the microphone button and speak: Deepgram STT transcribes the user's
+speech, the assistant answers using the website context, and Deepgram TTS speaks
+the answer. Allow microphone access when your browser asks. Regular text chat
+continues to work without starting the voice agent.
 The API documentation is available at `http://127.0.0.1:8000/docs`.
 
 The frontend crawls a whole site by default. To run the standalone scraper

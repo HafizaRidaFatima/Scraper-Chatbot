@@ -1,5 +1,14 @@
 from datetime import datetime
-from sqlalchemy import JSON, Column, DateTime, ForeignKey, Integer, String, Text
+from sqlalchemy import (
+    JSON,
+    Column,
+    DateTime,
+    ForeignKey,
+    Integer,
+    String,
+    Text,
+    UniqueConstraint,
+)
 from pgvector.sqlalchemy import Vector
 from backend.database.connection import Base
 
@@ -14,10 +23,13 @@ class user(Base):
 
 class site(Base):
     __tablename__ = "sites"
+    __table_args__ = (
+        UniqueConstraint("user_id", "url", name="uq_sites_user_url"),
+    )
 
     id = Column(Integer, primary_key=True, index=True)
-    name = Column(String, unique=True, index=True)
-    url = Column(String, unique=True, index=True)
+    name = Column(String, index=True)
+    url = Column(String, index=True)
     user_id = Column(Integer, index=True)
     mode = Column(String, nullable=False, default="specific", server_default="specific")
     status = Column(String, nullable=False, default="pending", server_default="pending")

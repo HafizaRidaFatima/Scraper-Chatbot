@@ -16,3 +16,9 @@ sentence-transformers
 anthropic
 streamlit
 requests
+livekit-agents==1.9.0
+livekit-api==1.2.3
+livekit-plugins-deepgram==1.9.0
+livekit-plugins-groq==1.9.0
+livekit-plugins-noise-cancellation
+livekit-plugins-silero==1.9.0

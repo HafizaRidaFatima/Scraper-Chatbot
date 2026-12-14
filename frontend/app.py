@@ -1,23 +1,28 @@
+import json
 import os
 import time
-from typing import Any
 from urllib.parse import urljoin
 
 import requests
 import streamlit as st
+import streamlit.components.v1 as components
 
 API_BASE_URL = os.getenv("API_BASE_URL", "http://127.0.0.1:8000")
-REQUEST_TIMEOUT_SECONDS = 120
-POLL_INTERVAL_SECONDS = 3
-TERMINAL_STATUSES = {"ready", "failed"}
+REQUEST_TIMEOUT = 120
+POLL_INTERVAL = 3
+DONE_STATUSES = {"ready", "failed"}
 
-# Internal prompts / onboarding text that should never show up in the chat.
-HIDDEN_MESSAGE_PREFIXES = ("Extract these details from the website:",)
-HIDDEN_MESSAGE_MARKERS = ("Wait while we read its pages",)
+# Internal prompts that should never show up in the chat
+HIDDEN_PREFIXES = ("Extract these details from the website:",)
+HIDDEN_MARKERS = ("Wait while we read its pages",)
 
 
-def _force_light_theme() -> None:
-    """Set the light theme from code so no config.toml is needed."""
+# ---------------------------------------------------------------
+# Page setup + styling
+# ---------------------------------------------------------------
+
+def force_light_theme():
+    # Sets the light theme from code so no config.toml is needed
     options = {
         "theme.base": "light",
         "theme.primaryColor": "#416f67",
@@ -32,7 +37,7 @@ def _force_light_theme() -> None:
             pass
 
 
-_force_light_theme()
+force_light_theme()
 
 st.set_page_config(
     page_title="Website Chatbot",
@@ -40,10 +45,6 @@ st.set_page_config(
     layout="wide",
     initial_sidebar_state="expanded",
 )
-
-# --------------------------------------------------------------------------
-# Styling (kept deliberately small: one accent color, white surfaces)
-# --------------------------------------------------------------------------
 
 APP_CSS = """
 <style>
@@ -125,11 +126,12 @@ div[data-testid="stSelectbox"] [data-baseweb="select"] span { color: var(--text)
 }
 [data-baseweb="popover"] li:hover { background: #eef3f1 !important; }
 
-/* Chat input */
+/* Chat input (the mic and send buttons live inside it) */
 [data-testid="stChatInput"] {
     background: #ffffff !important;
     border: 1px solid var(--border) !important;
     border-radius: 14px !important;
+    box-shadow: 0 2px 10px rgba(38, 54, 51, 0.06);
 }
 [data-testid="stChatInput"] textarea {
     background: transparent !important;
@@ -140,6 +142,8 @@ div[data-testid="stSelectbox"] [data-baseweb="select"] span { color: var(--text)
 }
 [data-testid="stChatInput"]:focus-within { border-color: var(--primary) !important; }
 [data-testid="stChatInput"] button { color: var(--primary) !important; }
+[data-testid="stChatInput"] button:hover { background: #eef3f1 !important; }
+[data-testid="stChatInput"] svg { fill: var(--primary); }
 
 /* Tabs */
 [role="tab"] p { color: #5f7470; font-weight: 600; }
@@ -173,7 +177,7 @@ div[data-testid="stFormSubmitButton"] > button[kind="primaryFormSubmit"]:hover {
     border-color: var(--primary-dark);
 }
 
-/* Flat surfaces instead of nested cards */
+/* Flat surfaces */
 div[data-testid="stForm"] { border: none; padding: 0; }
 [data-testid="stExpander"] {
     background: #ffffff;
@@ -198,23 +202,19 @@ div[data-testid="stForm"] { border: none; padding: 0; }
 """
 
 
-def _apply_styles() -> None:
-    st.markdown(APP_CSS, unsafe_allow_html=True)
-
-
-# --------------------------------------------------------------------------
+# ---------------------------------------------------------------
 # API helpers
-# --------------------------------------------------------------------------
+# ---------------------------------------------------------------
 
-
-def api(method: str, path: str, **kwargs: Any) -> requests.Response:
-    headers = dict(kwargs.pop("headers", {}) or {})
+def api(method, path, **kwargs):
+    headers = dict(kwargs.pop("headers", None) or {})
     token = st.session_state.get("token")
     if token:
         headers["Authorization"] = f"Bearer {token}"
 
-    kwargs.setdefault("timeout", REQUEST_TIMEOUT_SECONDS)
-    url = urljoin(f"{API_BASE_URL.rstrip('/')}/", path.lstrip("/"))
+    kwargs.setdefault("timeout", REQUEST_TIMEOUT)
+    url = urljoin(API_BASE_URL.rstrip("/") + "/", path.lstrip("/"))
+
     try:
         response = requests.request(method, url, headers=headers, **kwargs)
     except requests.RequestException as error:
@@ -229,18 +229,17 @@ def api(method: str, path: str, **kwargs: Any) -> requests.Response:
     return response
 
 
-def error_text(response: requests.Response) -> str:
+def error_text(response):
     try:
-        payload = response.json()
+        data = response.json()
     except ValueError:
-        payload = None
+        data = None
 
-    if isinstance(payload, dict):
-        detail = payload.get("detail") or payload.get("message")
+    if isinstance(data, dict):
+        detail = data.get("detail") or data.get("message")
         if isinstance(detail, list):
             detail = "; ".join(
-                str(item.get("msg", item)) if isinstance(item, dict) else str(item)
-                for item in detail
+                str(d.get("msg", d)) if isinstance(d, dict) else str(d) for d in detail
             )
         if detail:
             return str(detail)
@@ -248,88 +247,336 @@ def error_text(response: requests.Response) -> str:
     body = response.text.strip()
     if body:
         return f"Request failed ({response.status_code}): {body[:500]}"
-    return f"Request failed ({response.status_code}): {response.reason or 'Unknown error'}"
+    return f"Request failed ({response.status_code})"
 
 
-def _items_from_response(
-    response: requests.Response,
-    collection_name: str,
-    label: str,
-) -> list[dict[str, object]]:
-    try:
-        payload = response.json()
-    except ValueError as error:
-        raise ValueError(f"The {label} response was not valid JSON.") from error
-
-    if isinstance(payload, list):
-        items = payload
-    elif isinstance(payload, dict) and isinstance(payload.get(collection_name), list):
-        items = payload[collection_name]
-    else:
-        raise ValueError(f"The {label} response had an unexpected format.")
-    return [item for item in items if isinstance(item, dict)]
-
-
-def _fetch_items(
-    path: str,
-    collection_name: str,
-    label: str,
-    **kwargs: Any,
-) -> list[dict[str, object]] | None:
+def fetch_items(path, key, **kwargs):
+    """GET a list from the API. Shows an error and returns None on failure."""
     response = api("GET", path, **kwargs)
     if not response.ok:
         st.error(error_text(response))
         return None
+
     try:
-        return _items_from_response(response, collection_name, label)
-    except ValueError as error:
-        st.error(str(error))
+        data = response.json()
+    except ValueError:
+        st.error(f"Invalid response for {key}.")
         return None
 
+    if isinstance(data, dict):
+        data = data.get(key)
+    if not isinstance(data, list):
+        st.error(f"Unexpected response format for {key}.")
+        return None
+    return [item for item in data if isinstance(item, dict)]
 
-def _load_sites() -> list[dict[str, object]] | None:
-    return _fetch_items("/sites", "sites", "sites")
+
+def load_sites():
+    return fetch_items("/sites", "sites")
 
 
-def _sites_by_id(items: list[dict[str, object]]) -> dict[int, dict[str, object]]:
-    result: dict[int, dict[str, object]] = {}
-    for item in items:
+def sites_by_id(sites):
+    result = {}
+    for site in sites:
         try:
-            result[int(item["id"])] = item  # type: ignore[arg-type]
+            result[int(site["id"])] = site
         except (KeyError, TypeError, ValueError):
             continue
     return result
 
 
-def _site_label(sites: dict[int, dict[str, object]], site_id: int) -> str:
+def site_label(sites, site_id):
     return str(sites[site_id].get("url") or f"Site {site_id}")
 
 
-def _ask(site_id: int, question: str) -> bool:
+# ---------------------------------------------------------------
+# Chat + voice
+# ---------------------------------------------------------------
+
+def ask(site_id, question):
+    """Send the question and wait for the job to finish."""
     with st.spinner("Thinking..."):
-        response = api(
-            "POST",
-            "/chat",
-            json={"site_id": site_id, "question": question},
-        )
-    if not response.ok:
-        st.error(error_text(response))
-        return False
-    return True
+        response = api("POST", "/chat", json={"site_id": site_id, "question": question})
+        if not response.ok:
+            st.error(error_text(response))
+            return None
+
+        try:
+            job_id = response.json().get("job_id")
+        except (ValueError, AttributeError):
+            job_id = None
+        if not isinstance(job_id, int):
+            st.error("The chat response did not contain a valid job ID.")
+            return None
+
+        deadline = time.monotonic() + REQUEST_TIMEOUT
+        while time.monotonic() < deadline:
+            status_response = api("GET", f"/chat/jobs/{job_id}")
+            if not status_response.ok:
+                st.error(error_text(status_response))
+                return None
+
+            try:
+                job = status_response.json()
+            except ValueError:
+                st.error("The chat status response was not valid JSON.")
+                return None
+
+            status = job.get("status") if isinstance(job, dict) else None
+            if status == "completed":
+                answer = job.get("answer")
+                if isinstance(answer, str):
+                    return answer
+                st.error("The completed job did not contain an answer.")
+                return None
+            if status == "failed":
+                st.error(str(job.get("error") or "The chat request failed."))
+                return None
+            if status not in ("pending", "processing"):
+                st.error("Unknown job status.")
+                return None
+
+            time.sleep(POLL_INTERVAL)
+
+    st.error("The chat request timed out. Please try again.")
+    return None
 
 
-# --------------------------------------------------------------------------
-# Authentication
-# --------------------------------------------------------------------------
+def render_voice_interaction(site_id):
+    """Live voice chat through LiveKit (Deepgram STT/TTS + Groq + RAG agent)."""
+    config = json.dumps(
+        {
+            "apiBaseUrl": API_BASE_URL.rstrip("/"),
+            "siteId": site_id,
+            "token": st.session_state.get("token"),
+        }
+    ).replace("<", "\\u003c")
+    html = """
+    <style>
+      .voice-app { font-family: sans-serif; color: #263633; }
+      .row { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
+      button.main {
+        width: 68px; height: 68px; border: 0; border-radius: 50%;
+        color: #fff; font-size: 25px; cursor: pointer; background: #858b8a;
+      }
+      button.main.connecting { background: #e2ad00; }
+      button.main.listening { background: #d93025; animation: pulse 1.2s infinite; }
+      button.main.thinking { background: #e2ad00; }
+      button.main.speaking { background: #1877d2; }
+      button.main:disabled { cursor: wait; opacity: .8; }
+      button.sub {
+        padding: 8px 12px; border: 1px solid #dfe7e4; border-radius: 8px;
+        background: #fff; cursor: pointer;
+      }
+      @keyframes pulse { 50% { box-shadow: 0 0 0 10px rgba(217, 48, 37, .2); } }
+      #err { color: #b42318; min-height: 1.4em; margin: 8px 0; }
+      #log {
+        height: 210px; overflow-y: auto; padding: 8px;
+        border: 1px solid #dfe7e4; border-radius: 8px;
+      }
+      .msg { margin: 6px 0; white-space: pre-wrap; }
+    </style>
+
+    <div class="voice-app">
+      <div class="row">
+        <button id="main" class="main" type="button">🎙️</button>
+        <span id="label">Tap to start voice chat</span>
+        <button id="mute" class="sub" type="button" style="display:none">Mute mic</button>
+      </div>
+      <div id="err" role="alert"></div>
+      <div id="log" aria-live="polite"></div>
+    </div>
+
+    <script src="https://cdn.jsdelivr.net/npm/livekit-client@2.15.4/dist/livekit-client.umd.js"></script>
+    <script>
+      const config = __VOICE_CONFIG__;
+      const mainBtn = document.getElementById("main");
+      const muteBtn = document.getElementById("mute");
+      const label = document.getElementById("label");
+      const errBox = document.getElementById("err");
+      const logBox = document.getElementById("log");
+      const segments = new Map();
+      let room = null;
+      let connected = false;
+      let micOn = false;
+      let microphoneUpdate = Promise.resolve();
+
+      function setState(state, text) {
+        mainBtn.className = "main " + state;
+        label.textContent = text;
+        muteBtn.disabled = state !== "listening";
+      }
+
+      function showError(message) {
+        errBox.textContent = message || "";
+      }
+
+      function setMicrophoneEnabled(enabled) {
+        microphoneUpdate = microphoneUpdate.then(async () => {
+          if (!room || micOn === enabled) return;
+          const activeRoom = room;
+          await activeRoom.localParticipant.setMicrophoneEnabled(enabled);
+          if (room !== activeRoom) return;
+          micOn = enabled;
+          muteBtn.textContent = micOn ? "Mute mic" : "Unmute mic";
+        }).catch((error) => {
+          if (room) {
+            showError(`Could not turn the microphone ${enabled ? "on" : "off"}: ${error.message || error}`);
+          }
+        });
+        return microphoneUpdate;
+      }
+
+      function handleAgentState(agentState) {
+        if (agentState === "listening") {
+          setState("listening", "Your turn — speak now");
+          setMicrophoneEnabled(true);
+        } else if (agentState === "thinking") {
+          setState("thinking", "Processing your speech...");
+          setMicrophoneEnabled(false);
+        } else if (agentState === "speaking") {
+          setState("speaking", "Assistant speaking — microphone paused");
+          setMicrophoneEnabled(false);
+        }
+      }
+
+      function upsertMessage(id, who, text) {
+        let el = segments.get(id);
+        if (!el) {
+          el = document.createElement("div");
+          el.className = "msg";
+          segments.set(id, el);
+          logBox.appendChild(el);
+        }
+        el.textContent = (who === "user" ? "You: " : "Assistant: ") + text;
+        logBox.scrollTop = logBox.scrollHeight;
+      }
+
+      async function fetchSession() {
+        const res = await fetch(config.apiBaseUrl + "/voice/session", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "Authorization": "Bearer " + config.token,
+          },
+          body: JSON.stringify({ site_id: config.siteId }),
+        });
+        if (!res.ok) {
+          let detail = "";
+          try { detail = (await res.json()).detail; } catch (e) {}
+          throw new Error(detail || "Token request failed (" + res.status + ")");
+        }
+        return res.json();
+      }
+
+      async function connect() {
+        if (typeof LivekitClient === "undefined") {
+          showError("LiveKit client failed to load. Check your internet connection.");
+          return;
+        }
+        showError("");
+        setState("connecting", "Connecting...");
+        mainBtn.disabled = true;
+
+        try {
+          const { url, token } = await fetchSession();
+          const { Room, RoomEvent, Track } = LivekitClient;
+
+          room = new Room({
+            audioCaptureDefaults: {
+              echoCancellation: true,
+              noiseSuppression: true,
+              autoGainControl: true,
+            },
+          });
+
+          room.on(RoomEvent.TrackSubscribed, (track) => {
+            if (track.kind === Track.Kind.Audio) {
+              document.body.appendChild(track.attach());
+            }
+          });
+          room.on(RoomEvent.TrackUnsubscribed, (track) => {
+            track.detach().forEach((el) => el.remove());
+          });
+          room.on(RoomEvent.ParticipantAttributesChanged, (_changed, participant) => {
+            const agentState = participant.attributes && participant.attributes["lk.agent.state"];
+            handleAgentState(agentState);
+          });
+          room.on(RoomEvent.Disconnected, cleanup);
+
+          room.registerTextStreamHandler("lk.transcription", async (reader) => {
+            const attrs = (reader.info && reader.info.attributes) || {};
+            const isUser = !!attrs["lk.transcribed_track_id"];
+            const id = attrs["lk.segment_id"] || reader.info.id;
+            const text = await reader.readAll();
+            if (text && text.trim()) upsertMessage(id, isUser ? "user" : "assistant", text);
+          });
+
+          await room.connect(url, token);
+          await room.startAudio();
+          await room.localParticipant.setMicrophoneEnabled(true);
+
+          connected = true;
+          micOn = true;
+          muteBtn.style.display = "inline-block";
+          muteBtn.textContent = "Mute mic";
+          mainBtn.disabled = false;
+          setState("listening", "Connected. Waiting for the assistant...");
+          for (const participant of room.remoteParticipants.values()) {
+            const agentState = participant.attributes && participant.attributes["lk.agent.state"];
+            if (agentState) handleAgentState(agentState);
+          }
+        } catch (error) {
+          console.error("Voice error:", error);
+          showError(
+            error.name === "NotAllowedError"
+              ? "Microphone permission was denied. Allow it in your browser."
+              : "Could not start voice chat: " + (error.message || error)
+          );
+          if (room) { try { await room.disconnect(); } catch (e) {} }
+          cleanup();
+        }
+      }
+
+      async function disconnect() {
+        if (room) await room.disconnect();
+        cleanup();
+      }
+
+      function cleanup() {
+        connected = false;
+        room = null;
+        micOn = false;
+        mainBtn.disabled = false;
+        muteBtn.style.display = "none";
+        setState("idle", "Tap to start voice chat");
+      }
+
+      mainBtn.addEventListener("click", () => (connected ? disconnect() : connect()));
+
+      muteBtn.addEventListener("click", async () => {
+        if (!room) return;
+        await setMicrophoneEnabled(!micOn);
+      });
+
+      window.addEventListener("pagehide", () => {
+        if (room) room.disconnect();
+      });
+    </script>
+    """.replace("__VOICE_CONFIG__", config)
+    components.html(html, height=400)
 
 
-def _login_form() -> None:
+# ---------------------------------------------------------------
+# Login / signup
+# ---------------------------------------------------------------
+
+def login_form():
     with st.form("login_form"):
         email = st.text_input("Email", key="login_email")
         password = st.text_input("Password", type="password", key="login_password")
-        submitted = st.form_submit_button(
-            "Log in", type="primary", use_container_width=True
-        )
+        submitted = st.form_submit_button("Log in", type="primary", use_container_width=True)
+
     if not submitted:
         return
 
@@ -339,10 +586,10 @@ def _login_form() -> None:
         return
 
     try:
-        payload = response.json()
-    except ValueError:
-        payload = None
-    token = payload.get("access_token") if isinstance(payload, dict) else None
+        token = response.json().get("access_token")
+    except (ValueError, AttributeError):
+        token = None
+
     if not token:
         st.error("The login response did not contain an access token.")
         return
@@ -351,7 +598,7 @@ def _login_form() -> None:
     st.rerun()
 
 
-def _signup_form() -> None:
+def signup_form():
     with st.form("signup_form"):
         username = st.text_input("Username", key="signup_username")
         email = st.text_input("Email", key="signup_email")
@@ -359,6 +606,7 @@ def _signup_form() -> None:
         submitted = st.form_submit_button(
             "Create account", type="primary", use_container_width=True
         )
+
     if not submitted:
         return
 
@@ -373,42 +621,39 @@ def _signup_form() -> None:
         st.error(error_text(response))
 
 
-def _show_authentication() -> None:
+def show_authentication():
     _, center, _ = st.columns([1, 1.6, 1])
     with center:
         st.markdown("## 🌐 Website Chatbot")
         st.caption("Sign in to chat with your websites.")
         login_tab, signup_tab = st.tabs(["Login", "Sign-up"])
         with login_tab:
-            _login_form()
+            login_form()
         with signup_tab:
-            _signup_form()
+            signup_form()
 
 
-# --------------------------------------------------------------------------
-# Sidebar: websites
-# --------------------------------------------------------------------------
+# ---------------------------------------------------------------
+# Sidebar
+# ---------------------------------------------------------------
 
-
-def _wait_for_crawl(site_id: object) -> tuple[str, dict[str, object], bool]:
+def wait_for_crawl(site_id):
+    """Poll until the crawl finishes. Returns (status, details, had_error)."""
     status = ""
-    details: dict[str, object] = {}
+    details = {}
     with st.spinner("Reading the website..."):
-        while status not in TERMINAL_STATUSES:
-            current = _load_sites()
-            if current is None:
+        while status not in DONE_STATUSES:
+            sites = load_sites()
+            if sites is None:
                 return status, details, True
-            details = next(
-                (item for item in current if str(item.get("id")) == str(site_id)),
-                {},
-            )
+            details = next((s for s in sites if str(s.get("id")) == str(site_id)), {})
             status = str(details.get("status", "")).lower()
-            if status not in TERMINAL_STATUSES:
-                time.sleep(POLL_INTERVAL_SECONDS)
+            if status not in DONE_STATUSES:
+                time.sleep(POLL_INTERVAL)
     return status, details, False
 
 
-def _add_site_form(expanded: bool) -> None:
+def add_site_form(expanded):
     with st.expander("➕ Add a website", expanded=expanded):
         with st.form("scrape_form"):
             url = st.text_input("Website URL", placeholder="https://example.com")
@@ -428,15 +673,14 @@ def _add_site_form(expanded: bool) -> None:
             return
 
         try:
-            payload = response.json()
-        except ValueError:
-            payload = None
-        site_id = payload.get("site_id") if isinstance(payload, dict) else None
+            site_id = response.json().get("site_id")
+        except (ValueError, AttributeError):
+            site_id = None
         if site_id is None:
             st.error("The scraper response did not contain a site ID.")
             return
 
-        status, details, poll_error = _wait_for_crawl(site_id)
+        status, details, had_error = wait_for_crawl(site_id)
         if status == "ready":
             try:
                 st.session_state["_pending_site"] = int(site_id)
@@ -446,106 +690,107 @@ def _add_site_form(expanded: bool) -> None:
             st.rerun()
         elif status == "failed":
             st.error(str(details.get("error") or "Scraping failed."))
-        elif not poll_error:
+        elif not had_error:
             st.error("Could not determine the scraping status.")
 
 
-def _show_page_index(site_id: int) -> None:
-    pages = _fetch_items(f"/sites/{site_id}/pages", "pages", "page metadata")
+def show_page_index(site_id):
+    pages = fetch_items(f"/sites/{site_id}/pages", "pages")
     if pages is None:
         return
     if not pages:
         st.caption("No pages indexed yet.")
         return
+
     st.dataframe(
-        [
-            {"Page": page.get("title") or page.get("url", "(untitled)")}
-            for page in pages
-        ],
+        [{"Page": p.get("title") or p.get("url", "(untitled)")} for p in pages],
         width="stretch",
         height=240,
         hide_index=True,
     )
 
 
-def _show_sidebar(sites: list[dict[str, object]]) -> int | None:
-    sites_by_id = _sites_by_id(sites)
-    active_site_id: int | None = None
+def show_sidebar(sites):
+    by_id = sites_by_id(sites)
+    active_site_id = None
 
     with st.sidebar:
         st.markdown("### 🌐 Website Chatbot")
 
+        # If a site was just added, select it
         pending = st.session_state.pop("_pending_site", None)
-        if pending in sites_by_id:
+        if pending in by_id:
             st.session_state["workspace_site_id"] = pending
 
-        if sites_by_id:
+        if by_id:
             active_site_id = st.selectbox(
                 "Website",
-                options=list(sites_by_id),
-                format_func=lambda selected_id: _site_label(sites_by_id, selected_id),
+                options=list(by_id),
+                format_func=lambda sid: site_label(by_id, sid),
                 key="workspace_site_id",
             )
-            details = sites_by_id[active_site_id]
+            details = by_id[active_site_id]
             status = str(details.get("status", "unknown")).title()
             st.caption(f"{status} · {details.get('pages_count', 0)} pages")
             if details.get("error"):
                 st.warning(str(details["error"]))
 
-        _add_site_form(expanded=not sites_by_id)
+        add_site_form(expanded=not by_id)
 
         if active_site_id is not None:
             with st.expander("Indexed pages"):
-                _show_page_index(active_site_id)
+                show_page_index(active_site_id)
 
         st.divider()
         if st.button("Log out", use_container_width=True):
-            for key in ("token", "workspace_site_id", "requested_details"):
+            for key in ("token", "workspace_site_id", "requested_details", "voice_session"):
                 st.session_state.pop(key, None)
             st.rerun()
 
     return active_site_id
 
 
-# --------------------------------------------------------------------------
-# Chat
-# --------------------------------------------------------------------------
+# ---------------------------------------------------------------
+# Chat page
+# ---------------------------------------------------------------
 
-
-def _is_hidden_message(role: str, content: str) -> bool:
+def is_hidden(role, content):
     text = content.strip()
-    if role == "user" and text.startswith(HIDDEN_MESSAGE_PREFIXES):
+    if role == "user" and text.startswith(HIDDEN_PREFIXES):
         return True
-    return any(marker in text for marker in HIDDEN_MESSAGE_MARKERS)
+    return any(marker in text for marker in HIDDEN_MARKERS)
 
 
-def _visible_messages(messages: list[dict[str, object]]) -> list[dict[str, object]]:
+def visible_messages(messages):
     visible = []
-    hide_extraction_answer = False
+    skip_next_answer = False
+
     for message in messages:
         role = str(message.get("role", ""))
         content = str(message.get("content", ""))
-        if role == "user" and content.strip().startswith(HIDDEN_MESSAGE_PREFIXES):
-            hide_extraction_answer = True
+
+        # Hide the extraction question and its answer
+        if role == "user" and content.strip().startswith(HIDDEN_PREFIXES):
+            skip_next_answer = True
             continue
-        if role == "assistant" and hide_extraction_answer:
-            hide_extraction_answer = False
+        if role == "assistant" and skip_next_answer:
+            skip_next_answer = False
             continue
-        if _is_hidden_message(role, content):
+
+        if is_hidden(role, content):
             continue
         visible.append(message)
+
     return visible
 
 
-def _render_message(message: dict[str, object]) -> None:
+def render_message(message):
     role = str(message.get("role", "assistant"))
-    if role not in {"user", "assistant"}:
+    if role not in ("user", "assistant"):
         return
-    content = str(message.get("content", ""))
-    if _is_hidden_message(role, content):
-        return
+
     with st.chat_message(role):
-        st.markdown(content)
+        st.markdown(str(message.get("content", "")))
         sources = message.get("sources")
         if role == "assistant" and isinstance(sources, list) and sources:
             with st.expander("Sources"):
@@ -553,24 +798,50 @@ def _render_message(message: dict[str, object]) -> None:
                     st.write(source)
 
 
-def _parse_details(raw: str) -> list[str]:
-    normalized = raw.replace(";", ",").replace("\n", ",")
-    return [part.strip() for part in normalized.split(",") if part.strip()]
+def parse_details(raw):
+    cleaned = raw.replace(";", ",").replace("\n", ",")
+    return [part.strip() for part in cleaned.split(",") if part.strip()]
 
 
-def _render_metadata_table(metadata: dict[str, object]) -> None:
+def render_metadata_table(metadata):
     st.table(
         [
-            {
-                "Detail": detail,
-                "Extracted value": "null" if value is None else value,
-            }
-            for detail, value in metadata.items()
+            {"Detail": name, "Extracted value": "null" if value is None else value}
+            for name, value in metadata.items()
         ]
     )
 
 
-def _show_extraction(site_id: int, site: dict[str, object]) -> None:
+def run_extraction(site_id, requested):
+    details = parse_details(requested)
+    if not details:
+        st.error("Enter at least one detail to extract.")
+        return
+
+    with st.spinner("Extracting and saving metadata..."):
+        response = api(
+            "POST", f"/sites/{site_id}/metadata/extract", json={"details": details}
+        )
+
+    if not response.ok:
+        st.error(error_text(response))
+        return
+
+    try:
+        metadata = response.json().get("metadata")
+    except (ValueError, AttributeError):
+        st.error("The server returned an invalid metadata response.")
+        return
+
+    if not isinstance(metadata, dict):
+        st.error("The server response did not contain metadata.")
+        return
+
+    st.success("Metadata saved.")
+    render_metadata_table(metadata)
+
+
+def show_extraction(site_id, site):
     with st.expander("Extract specific details"):
         with st.form("extract_details_form"):
             requested = st.text_area(
@@ -581,97 +852,68 @@ def _show_extraction(site_id: int, site: dict[str, object]) -> None:
             submitted = st.form_submit_button(
                 "Extract", type="primary", use_container_width=True
             )
-
         if submitted:
-            details = _parse_details(requested)
-            if not details:
-                st.error("Enter at least one detail to extract.")
-            else:
-                with st.spinner("Extracting and saving metadata..."):
-                    response = api(
-                        "POST",
-                        f"/sites/{site_id}/metadata/extract",
-                        json={"details": details},
-                    )
-                if not response.ok:
-                    st.error(error_text(response))
-                else:
-                    try:
-                        payload = response.json()
-                    except ValueError:
-                        st.error("The server returned an invalid metadata response.")
-                    else:
-                        metadata = (
-                            payload.get("metadata")
-                            if isinstance(payload, dict)
-                            else None
-                        )
-                        if not isinstance(metadata, dict):
-                            st.error("The server response did not contain metadata.")
-                        else:
-                            st.success("Metadata saved.")
-                            _render_metadata_table(metadata)
+            run_extraction(site_id, requested)
 
-    stored_metadata = site.get("metadata")
-    if isinstance(stored_metadata, dict) and stored_metadata:
+    stored = site.get("metadata")
+    if isinstance(stored, dict) and stored:
         with st.expander("Stored website metadata"):
-            _render_metadata_table(stored_metadata)
+            render_metadata_table(stored)
 
 
-def _show_chat(sites: list[dict[str, object]], site_id: int | None) -> None:
-    sites_by_id = _sites_by_id(sites)
-    if site_id is None or site_id not in sites_by_id:
+def show_chat(sites, site_id):
+    by_id = sites_by_id(sites)
+
+    if site_id is None or site_id not in by_id:
         st.markdown("## Chat with any website")
         st.caption("Add a website in the sidebar to get started.")
         return
 
-    site = sites_by_id[site_id]
-    st.markdown(f"### {_site_label(sites_by_id, site_id)}")
+    site = by_id[site_id]
+    st.markdown(f"### {site_label(by_id, site_id)}")
 
     if str(site.get("status", "")).lower() != "ready":
         st.info("Chat is available once this website finishes crawling.")
         return
 
-    _show_extraction(site_id, site)
+    show_extraction(site_id, site)
 
-    messages = _fetch_items(
-        "/history",
-        "messages",
-        "chat history",
-        params={"site_id": site_id, "limit": 50, "offset": 0},
+    messages = fetch_items(
+        "/history", "messages", params={"site_id": site_id, "limit": 50, "offset": 0}
     )
     if messages is None:
         return
 
-    visible = _visible_messages(messages)
+    visible = visible_messages(messages)
     if not visible:
         st.caption("Ask your first question below.")
     for message in visible:
-        _render_message(message)
+        render_message(message)
 
+    st.markdown("#### Voice interaction")
+    render_voice_interaction(site_id)
     question = st.chat_input("Ask a question about this website")
-    if question and _ask(site_id, question):
+    if question and ask(site_id, question) is not None:
         st.rerun()
 
 
-# --------------------------------------------------------------------------
+# ---------------------------------------------------------------
 # Main
-# --------------------------------------------------------------------------
+# ---------------------------------------------------------------
 
-
-def main() -> None:
-    _apply_styles()
+def main():
+    st.markdown(APP_CSS, unsafe_allow_html=True)
 
     if not st.session_state.get("token"):
-        _show_authentication()
+        show_authentication()
         st.stop()
 
-    sites = _load_sites()
+    sites = load_sites()
     if sites is None:
         st.stop()
 
-    active_site_id = _show_sidebar(sites)
-    _show_chat(sites, active_site_id)
+    active_site_id = show_sidebar(sites)
+    show_chat(sites, active_site_id)
 
 
 main()

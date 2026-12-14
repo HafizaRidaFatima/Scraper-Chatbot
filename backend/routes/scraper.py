@@ -85,6 +85,9 @@ def _process_scrape(
             raise ValueError("No readable text could be extracted from the website.")
 
         save_chunks(db, site_id, chunks)
+        from backend.voice.retrieval import clear_voice_cache
+
+        clear_voice_cache(site_id)
 
         site_record = db.query(Site).filter(Site.id == site_id).first()
         if site_record is not None:
@@ -117,10 +120,11 @@ def start_scrape(
     current_user: User = Depends(get_current_user),
 ) -> ScrapeResponse:
     url = str(request.url)
-    site_record = db.query(Site).filter(Site.url == url).first()
+    site_query = db.query(Site).filter(Site.url == url)
+    site_record = site_query.filter(Site.user_id == current_user.id).first()
+    if site_record is None:
+        site_record = site_query.filter(Site.user_id.is_(None)).first()
     if site_record is not None:
-        if site_record.user_id not in (None, current_user.id):
-            raise HTTPException(status_code=409, detail="This URL is already registered")
         if site_record.status in {"pending", "processing"}:
             raise HTTPException(status_code=409, detail="This site is already being scraped")
         site_record.user_id = current_user.id
@@ -146,7 +150,7 @@ def start_scrape(
         db.rollback()
         raise HTTPException(
             status_code=409,
-            detail="This URL is already registered",
+            detail="This URL is already registered to your account",
         ) from None
 
     db.refresh(site_record)
