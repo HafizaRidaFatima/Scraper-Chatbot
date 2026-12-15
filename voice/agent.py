@@ -19,7 +19,7 @@ from livekit.plugins import deepgram, groq, noise_cancellation, silero
 
 from backend.config.settings import LIVEKIT_AGENT_NAME
 from backend.ingestion.embeddings import embed
-from backend.voice.retrieval import get_voice_context
+from voice.retrieval import get_voice_context
 
 logger = logging.getLogger(__name__)
 

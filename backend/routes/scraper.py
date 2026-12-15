@@ -227,7 +227,7 @@ def _process_scrape(
             raise ValueError("No readable text could be extracted from the website.")
 
         save_chunks(db, site_id, chunks)
-        from backend.voice.retrieval import clear_voice_cache
+        from voice.retrieval import clear_voice_cache
 
         clear_voice_cache(site_id)
 

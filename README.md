@@ -58,11 +58,19 @@ scraper menu has a separate simple keyword search.
 Run these commands in PowerShell from the project root:
 
 ```powershell
-py -m venv venv
-.\venv\Scripts\Activate.ps1
+py -m venv .venv-backend
+.\.venv-backend\Scripts\Activate.ps1
 python -m pip install --upgrade pip
-pip install -r requirements.txt
+pip install -r backend\requirements.txt
+pip install -r voice\requirements.txt
+deactivate
+py -m venv .venv-frontend
+.\.venv-frontend\Scripts\Activate.ps1
+python -m pip install --upgrade pip
+pip install -r frontend\requirements.txt
 ```
+
+Install each component's requirements file in its corresponding environment.
 
 Create a `.env` file in the project root:
 
@@ -92,6 +100,7 @@ search; the first index build may take extra time on a large database. Keep
 For JavaScript-heavy sites, install the Chromium browser:
 
 ```powershell
+.\.venv-backend\Scripts\Activate.ps1
 python -m playwright install chromium
 ```
 
@@ -99,27 +108,31 @@ Then set `USE_BROWSER = True` in `backend/scraper/choose_mode.py` to use it.
 
 ## 6. Usage
 
-Open two PowerShell terminals in the project root and activate the virtual
-environment in each.
+Open two PowerShell terminals in the project root and activate the matching
+virtual environment in each.
 
 Terminal 1 - start the backend:
 
 ```powershell
+.\.venv-backend\Scripts\Activate.ps1
 uvicorn backend.main:app --reload
 ```
 
 Terminal 2 - start the frontend:
 
 ```powershell
+.\.venv-frontend\Scripts\Activate.ps1
 python -m streamlit run frontend\app.py
 ```
 
 Open `http://localhost:8501` in your browser, create an account, and log in.
 Add a website to crawl; when its status is `ready`, select it and ask questions.
-For voice interaction, start the LiveKit voice agent in a third terminal:
+For voice interaction, start the LiveKit voice agent in a third terminal using
+the backend environment:
 
 ```powershell
-python -m backend.voice.agent dev
+.\.venv-backend\Scripts\Activate.ps1
+python -m voice.agent dev
 ```
 
 Then tap the microphone button and speak: Deepgram STT transcribes the user's
@@ -132,6 +145,7 @@ The frontend crawls a whole site by default. To run the standalone scraper
 instead, use this command from the project root:
 
 ```powershell
+.\.venv-backend\Scripts\Activate.ps1
 python -m backend.scraper.choose_mode
 ```
 
@@ -144,11 +158,12 @@ keyword search.
 .
 ├── .env                              # Local settings and secrets (do not commit)
 ├── .gitignore                        # Files excluded from Git
-├── requirements.txt                  # Python dependencies
 ├── README.md                         # Project documentation
 ├── frontend/
+│   ├── requirements.txt              # Frontend dependencies
 │   └── app.py                        # Streamlit user interface
 ├── backend/
+│   ├── requirements.txt              # Backend dependencies
 │   ├── __init__.py
 │   ├── auth.py                       # Password hashing and JWT authentication
 │   ├── main.py                       # FastAPI app, startup, and router registration
@@ -181,13 +196,18 @@ keyword search.
 │   │   ├── history.py                # History response schema
 │   │   ├── login.py                  # Authentication schemas
 │   │   └── scraper.py                # Scraper and site schemas
-│   └── scraper/
-│       ├── __init__.py
-│       ├── choose_mode.py            # Selects crawler and exposes scraper flow
-│       ├── chromium.py               # Optional Playwright crawler
-│       ├── extractor.py              # Extracts text and contact details
-│       ├── fetcher.py                # HTTP crawler and link discovery
-│       └── text_identify.py          # Cleans and identifies readable page text
+│   ├── scraper/
+│   │   ├── __init__.py
+│   │   ├── choose_mode.py            # Selects crawler and exposes scraper flow
+│   │   ├── chromium.py               # Optional Playwright crawler
+│   │   ├── extractor.py              # Extracts text and contact details
+│   │   ├── fetcher.py                # HTTP crawler and link discovery
+│   │   └── text_identify.py          # Cleans and identifies readable page text
+├── voice/
+│   ├── requirements.txt              # Voice agent and plugin dependencies
+│   ├── __init__.py
+│   ├── agent.py                      # LiveKit voice agent
+│   └── retrieval.py                  # Voice-specific retrieval
 ```
 
 ## 8. License
