@@ -1,4 +1,5 @@
 from collections.abc import Mapping, Sequence
+import json
 import logging
 import re
 import time
@@ -279,7 +280,12 @@ def _request_completion(
             Groq_MODEL,
             Groq_API_KEY,
         )
-    except (GroqAPIError, httpx.HTTPError, RuntimeError) as primary_error:
+    except (
+        GroqAPIError,
+        httpx.HTTPError,
+        json.JSONDecodeError,
+        RuntimeError,
+    ) as primary_error:
         if not Groq_FALLBACK_MODEL:
             raise
         if Groq_FALLBACK_MODEL == Groq_MODEL:
@@ -301,7 +307,12 @@ def _request_completion(
                 Groq_FALLBACK_MODEL,
                 Groq_FALLBACK_API_KEY,
             )
-        except (GroqAPIError, httpx.HTTPError, RuntimeError):
+        except (
+            GroqAPIError,
+            httpx.HTTPError,
+            json.JSONDecodeError,
+            RuntimeError,
+        ):
             logger.exception(
                 "Groq fallback model %s also failed",
                 Groq_FALLBACK_MODEL,
