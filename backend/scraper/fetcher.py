@@ -7,12 +7,13 @@ Downloads pages and follows links within a single website.
 import time
 from collections import deque
 from urllib.parse import urldefrag, urljoin, urlparse
+from xml.etree import ElementTree
 
 import httpx
 from bs4 import BeautifulSoup
 
-MAX_PAGES = 80          # maximum number of pages to scrape
-DELAY_SECONDS = 0.5     # pause between pages (to be gentle on the website)
+MAX_PAGES = 500         # maximum number of pages to scrape
+DELAY_SECONDS = 0.2     # pause between pages (to be gentle on the website)
 TIMEOUT_SECONDS = 15
 HEADERS = {
     "User-Agent": (
@@ -57,10 +58,84 @@ def download_page(client, url):
 
     if "text/html" not in response.headers.get("content-type", ""):
         return None, None
-    return str(response.url), response.text
+    return str(response.url), response.content
 
 
-def crawl_site(start_url, load_page):
+def discover_sitemap_urls(client, start_url):
+    """Find same-site HTML URLs listed in robots.txt or standard XML sitemaps."""
+    home = site_name(start_url)
+    sitemap_queue = deque([urljoin(start_url, "/sitemap.xml")])
+    sitemap_seen = set()
+    page_urls = []
+    page_seen = set()
+
+    robots_url = urljoin(start_url, "/robots.txt")
+    try:
+        response = client.get(robots_url)
+        response.raise_for_status()
+    except httpx.HTTPError as error:
+        print(f"  [sitemap skip] {robots_url} -> {error}", flush=True)
+    else:
+        for line in response.text.splitlines():
+            directive, separator, value = line.partition(":")
+            if separator and directive.strip().lower() == "sitemap":
+                sitemap_url = urljoin(robots_url, value.strip())
+                if (
+                    urlparse(sitemap_url).scheme in {"http", "https"}
+                    and site_name(sitemap_url) == home
+                ):
+                    sitemap_queue.append(sitemap_url)
+
+    while sitemap_queue:
+        sitemap_url = sitemap_queue.popleft()
+        if sitemap_url in sitemap_seen:
+            continue
+        sitemap_seen.add(sitemap_url)
+
+        try:
+            response = client.get(sitemap_url)
+            response.raise_for_status()
+            root = ElementTree.fromstring(response.content)
+        except (httpx.HTTPError, ElementTree.ParseError) as error:
+            print(f"  [sitemap skip] {sitemap_url} -> {error}", flush=True)
+            continue
+
+        root_name = root.tag.rsplit("}", 1)[-1].lower()
+        for node in root:
+            location = next(
+                (
+                    child.text.strip()
+                    for child in node
+                    if child.tag.rsplit("}", 1)[-1].lower() == "loc"
+                    and child.text
+                    and child.text.strip()
+                ),
+                None,
+            )
+            if not location:
+                continue
+
+            location = urljoin(sitemap_url, location)
+            if (
+                urlparse(location).scheme not in {"http", "https"}
+                or site_name(location) != home
+            ):
+                continue
+
+            if root_name == "sitemapindex":
+                sitemap_queue.append(location)
+            elif (
+                root_name == "urlset"
+                and not urlparse(location).path.lower().endswith(SKIP_EXTENSIONS)
+                and location not in page_seen
+            ):
+                page_seen.add(location)
+                page_urls.append(location)
+
+    return page_urls
+
+
+def crawl_site(start_url, load_page, discover_urls=None):
     """
     Yields the pages of a whole website one by one as (page_url, html).
 
@@ -82,9 +157,14 @@ def crawl_site(start_url, load_page):
                 queue.append(link)
 
     count = 1
-    print(f"  [{count}] {first_url}")
+    print(f"Page {count} crawled: {first_url}", flush=True)
     yield first_url, first_html
     add_links(first_html, first_url)
+    if discover_urls is not None:
+        for sitemap_url in discover_urls(first_url):
+            if sitemap_url not in seen:
+                seen.add(sitemap_url)
+                queue.append(sitemap_url)
 
     while queue and count < MAX_PAGES:
         time.sleep(DELAY_SECONDS)
@@ -98,12 +178,23 @@ def crawl_site(start_url, load_page):
             seen.add(page_url)
 
         count += 1
-        print(f"  [{count}] {page_url}")
+        print(f"Page {count} crawled: {page_url}", flush=True)
         yield page_url, html
         add_links(html, page_url)
+
+    if queue:
+        print(
+            f"[warning] Crawl stopped at MAX_PAGES={MAX_PAGES}; "
+            f"{len(queue)} discovered page(s) were not crawled.",
+            flush=True,
+        )
 
 
 def crawl(url):
     """The normal (fast) way: fetches pages with httpx."""
     with httpx.Client(headers=HEADERS, timeout=TIMEOUT_SECONDS, follow_redirects=True) as client:
-        yield from crawl_site(url, lambda u: download_page(client, u))
+        yield from crawl_site(
+            url,
+            lambda target: download_page(client, target),
+            lambda start_url: discover_sitemap_urls(client, start_url),
+        )

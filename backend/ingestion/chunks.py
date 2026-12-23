@@ -1,48 +1,57 @@
-import re
+MAX_CHUNK_CHARS = 500
+CHUNK_OVERLAP_CHARS = 70
+SEPARATORS = ("\n\n", "\n", ". ", "? ", "! ", " ", "")
 
-MAX_CHUNK_CHARS = 800
-CHUNK_OVERLAP_CHARS = 120
+
+def _recursive_split(text: str, separators: tuple[str, ...]) -> list[str]:
+    if len(text) <= MAX_CHUNK_CHARS:
+        return [text]
+
+    if not separators:
+        return [
+            text[index : index + MAX_CHUNK_CHARS]
+            for index in range(0, len(text), MAX_CHUNK_CHARS)
+        ]
+
+    separator = separators[0]
+    if separator:
+        parts = text.split(separator)
+        if len(parts) == 1:
+            return _recursive_split(text, separators[1:])
+        fragments = [part + separator for part in parts[:-1]]
+        fragments.append(parts[-1])
+    else:
+        fragments = list(text)
+
+    result = []
+    for fragment in fragments:
+        if fragment:
+            result.extend(_recursive_split(fragment, separators[1:]))
+    return result
 
 
 def split_text(text: str) -> list[str]:
-    paragraphs = [
-        paragraph.strip()
-        for paragraph in re.split(r"\n\s*\n", text)
-        if paragraph.strip()
-    ]
-    chunks: list[str] = []
-    current = ""
-    current_has_new_text = False
+    text = text.strip()
+    if not text:
+        return []
 
-    for paragraph in paragraphs:
-        separator = "\n\n" if current else ""
-        addition = separator + paragraph
-        if len(current) + len(addition) <= MAX_CHUNK_CHARS:
-            current += addition
-            current_has_new_text = True
+    chunks = []
+    current = ""
+    for piece in _recursive_split(text, SEPARATORS):
+        if len(current) + len(piece) <= MAX_CHUNK_CHARS:
+            current += piece
             continue
 
-        if current_has_new_text:
+        if current:
             chunks.append(current)
-            current = chunks[-1][-CHUNK_OVERLAP_CHARS:]
-            current_has_new_text = False
 
-        separator = "\n\n" if current else ""
-        pending = separator + paragraph
-        while pending:
-            available = MAX_CHUNK_CHARS - len(current)
-            if len(pending) <= available:
-                current += pending
-                current_has_new_text = True
-                break
+        overlap_size = min(
+            CHUNK_OVERLAP_CHARS,
+            MAX_CHUNK_CHARS - len(piece),
+        )
+        current = current[-overlap_size:] + piece if overlap_size else piece
 
-            current += pending[:available]
-            pending = pending[available:]
-            chunks.append(current)
-            current = chunks[-1][-CHUNK_OVERLAP_CHARS:]
-            current_has_new_text = False
-
-    if current_has_new_text:
+    if current:
         chunks.append(current)
 
     return chunks

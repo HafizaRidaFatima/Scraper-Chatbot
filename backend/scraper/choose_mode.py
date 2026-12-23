@@ -49,45 +49,45 @@ def scrape(url, mode):
         raise ValueError("mode must be either 'specific' or 'whole'")
 
     crawler = get_crawler()(url)
+    results = []
     try:
-        raw_pages = [next(crawler, None)] if mode == "specific" else list(crawler)
+        raw_pages = (next(crawler, None),) if mode == "specific" else crawler
+        for raw in raw_pages:
+            if raw is None:
+                continue
+            page = extract_page(*raw)
+            if not page["main_text"]:
+                status = "main_content_not_found"
+            elif len(page["main_text"]) < MIN_CHARS:
+                status = "text_too_short"
+            else:
+                status = "extracted"
+            # Emails, phones and addresses usually sit in the header/footer, which the
+            # text cleaner removes. Add them back so the chatbot can find them.
+            extras = []
+            if page["emails"]:
+                extras.append("Emails: " + ", ".join(page["emails"]))
+            if page["phones"]:
+                extras.append("Phone numbers: " + ", ".join(page["phones"]))
+            if page["socials"]:
+                extras.append("Social media links: " + ", ".join(page["socials"]))
+            if page["footer"]:
+                extras.append("Footer (address, policies): " + page["footer"])
+            text = page["text"]
+            if extras:
+                text += "\n\nContact and footer details:\n" + "\n".join(extras)
+
+            results.append(
+                {
+                    "url": page["url"],
+                    "title": page["title"],
+                    "text": text,
+                    "extraction_status": status,
+                }
+            )
     finally:
         crawler.close()
 
-    results = []
-    for raw in raw_pages:
-        if raw is None:
-            continue
-        page = extract_page(*raw)
-        if not page["text"]:
-            status = "main_content_not_found"
-        elif len(page["text"]) < MIN_CHARS:
-            status = "text_too_short"
-        else:
-            status = "extracted"
-        # Emails, phones and addresses usually sit in the header/footer, which the
-        # text cleaner removes. Add them back so the chatbot can find them.
-        extras = []
-        if page["emails"]:
-            extras.append("Emails: " + ", ".join(page["emails"]))
-        if page["phones"]:
-            extras.append("Phone numbers: " + ", ".join(page["phones"]))
-        if page["socials"]:
-            extras.append("Social media links: " + ", ".join(page["socials"]))
-        if page["footer"]:
-            extras.append("Footer (address, policies): " + page["footer"])
-        text = page["text"]
-        if extras:
-            text += "\n\nContact and footer details:\n" + "\n".join(extras)
-
-        results.append(
-            {
-                "url": page["url"],
-                "title": page["title"],
-                "text": text,
-                "extraction_status": status,
-            }
-        )
     return results
 
 

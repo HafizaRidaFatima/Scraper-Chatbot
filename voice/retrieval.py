@@ -7,12 +7,16 @@ from collections import OrderedDict
 from sqlalchemy.exc import OperationalError
 
 from backend.database.connection import SessionLocal
-from backend.ingestion.vector_store import search
+from backend.query.retrieve import (
+    is_site_overview_question,
+    is_visual_caption_question,
+    retrieve,
+    retrieve_all,
+)
 
 logger = logging.getLogger(__name__)
 
-VOICE_TOP_K = 3
-MAX_CHARS = 300
+MAX_CHARS = 1200
 
 CACHE_TTL = 15 * 60
 CACHE_MAX_ITEMS = 500
@@ -31,7 +35,17 @@ def _search_db(site_id: int, question: str) -> str:
     for attempt in range(2):
         db = SessionLocal()
         try:
-            chunks = search(db, site_id, question, k=VOICE_TOP_K)
+            if is_site_overview_question(question):
+                chunks = retrieve_all(db, site_id)
+            elif is_visual_caption_question(question):
+                chunks = retrieve(db, site_id, question)
+            else:
+                from backend.query.rerank import rerank
+
+                chunks = rerank(
+                    question,
+                    retrieve(db, site_id, question),
+                )
             texts = [
                 f"[Chunk {i}] {c.content[:MAX_CHARS]}"
                 for i, c in enumerate(chunks, 1)
@@ -43,7 +57,7 @@ def _search_db(site_id: int, question: str) -> str:
             if attempt == 1:
                 raise
             logger.exception(
-                "Voice vector search failed on attempt %s; retrying",
+                "Voice keyword search failed on attempt %s; retrying",
                 attempt + 1,
             )
         finally:

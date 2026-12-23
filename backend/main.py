@@ -1,4 +1,5 @@
 from contextlib import asynccontextmanager
+import sys
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
@@ -11,6 +12,10 @@ from backend.routes.history import router as history_router
 from backend.routes.login import router as login_router
 from backend.routes.scraper import router as scraper_router
 from backend.routes.voice import router as voice_router
+
+for output_stream in (sys.stdout, sys.stderr):
+    if hasattr(output_stream, "reconfigure"):
+        output_stream.reconfigure(errors="backslashreplace")
 
 ALLOWED_ORIGINS = [
     "http://localhost:8501",
@@ -25,8 +30,7 @@ SCHEMA_MIGRATIONS = [
         ADD COLUMN IF NOT EXISTS mode VARCHAR NOT NULL DEFAULT 'specific',
         ADD COLUMN IF NOT EXISTS status VARCHAR NOT NULL DEFAULT 'ready',
         ADD COLUMN IF NOT EXISTS error VARCHAR,
-        ADD COLUMN IF NOT EXISTS pages_count INTEGER NOT NULL DEFAULT 0,
-        ADD COLUMN IF NOT EXISTS metadata JSON NOT NULL DEFAULT '{}'
+        ADD COLUMN IF NOT EXISTS pages_count INTEGER NOT NULL DEFAULT 0
     """,
     """
     ALTER TABLE sites

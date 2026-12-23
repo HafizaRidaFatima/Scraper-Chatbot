@@ -1,4 +1,5 @@
 import logging
+import time
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, status
 from sqlalchemy.orm import Session
@@ -60,6 +61,7 @@ def chat(
 
 
 def _process_chat_job(job_id: int) -> None:
+    job_started_at = time.perf_counter()
     db = SessionLocal()
     try:
         job = db.query(ChatJob).filter(ChatJob.id == job_id).first()
@@ -97,32 +99,54 @@ def _process_chat_job(job_id: int) -> None:
             for record in reversed(history_records)
         ]
 
+        model_setup_started_at = time.perf_counter()
         from backend.query.answer import answer, small_talk_response
-        from backend.query.rerank import rerank
-        from backend.query.retrieve import (
-            is_site_overview_question,
-            retrieve,
-            retrieve_all,
-        )
-
         small_talk = small_talk_response(job.question)
         if small_talk is not None:
             result = ChatResponse(answer=small_talk, sources=[])
         else:
+            from backend.query.rerank import rerank
+            from backend.query.retrieve import (
+                is_visual_caption_question,
+                is_site_overview_question,
+                retrieve,
+                retrieve_all,
+            )
+
+            logger.info(
+                "Chat job %s loaded retrieval models in %.2fs",
+                job_id,
+                time.perf_counter() - model_setup_started_at,
+            )
+            retrieval_started_at = time.perf_counter()
             if is_site_overview_question(job.question):
                 chunks = retrieve_all(db, job.site_id)
+            elif is_visual_caption_question(job.question):
+                chunks = retrieve(db, job.site_id, job.question)
             else:
                 chunks = rerank(
                     job.question,
                     retrieve(db, job.site_id, job.question),
                 )
+            logger.info(
+                "Chat job %s retrieved and reranked %s chunks in %.2fs",
+                job_id,
+                len(chunks),
+                time.perf_counter() - retrieval_started_at,
+            )
             if not chunks:
                 raise LookupError(
                     "No readable website content is indexed. Re-scrape the website "
                     "and make sure it contains accessible text."
                 )
 
+            answer_started_at = time.perf_counter()
             result = answer(db, job.site_id, job.question, chunks, history)
+            logger.info(
+                "Chat job %s generated an answer in %.2fs",
+                job_id,
+                time.perf_counter() - answer_started_at,
+            )
         db.add_all(
             [
                 ChatHistory(
@@ -146,6 +170,11 @@ def _process_chat_job(job_id: int) -> None:
         job.sources = result.sources
         job.error = None
         db.commit()
+        logger.info(
+            "Chat job %s completed in %.2fs",
+            job_id,
+            time.perf_counter() - job_started_at,
+        )
     except Exception as error:
         db.rollback()
         logger.exception("Chat job %s failed", job_id)

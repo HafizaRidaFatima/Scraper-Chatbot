@@ -35,7 +35,6 @@ class site(Base):
     status = Column(String, nullable=False, default="pending", server_default="pending")
     error = Column(String)
     pages_count = Column(Integer, nullable=False, default=0, server_default="0")
-    site_metadata = Column("metadata", JSON, nullable=False, default=dict)
     created_at = Column(DateTime, default=datetime.utcnow)
 
 

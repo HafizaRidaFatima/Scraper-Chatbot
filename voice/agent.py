@@ -4,7 +4,6 @@ os.environ["HF_HUB_OFFLINE"] = "1"
 
 from dotenv import load_dotenv
 
-# .env sab imports se pehle load ho, taake settings sahi values padhein.
 load_dotenv()
 
 import asyncio
@@ -130,14 +129,24 @@ class RagAgent(Agent):
         )
 
         if context:
-            turn_ctx.add_message(
-                role="system",
-                content=f"Relevant website context:\n{context}",
+            grounding = f"Relevant website context:\n{context}"
+        else:
+            logger.warning(
+                "No website context found for voice question on site %s",
+                self.site_id,
             )
+            grounding = (
+                "No relevant website context was found for this question. "
+                "Do not answer from general knowledge; say you don't know based "
+                "on this website."
+            )
+        turn_ctx.add_message(role="system", content=grounding)
 
 
 def prewarm(proc: JobProcess):
-    proc.userdata["vad"] = silero.VAD.load()
+    proc.userdata["vad"] = silero.VAD.load(
+        min_speech_duration=0.1,
+    )
     embed(["warm up"])
 
 

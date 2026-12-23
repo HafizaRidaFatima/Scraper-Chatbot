@@ -9,11 +9,10 @@ import streamlit.components.v1 as components
 
 API_BASE_URL = os.getenv("API_BASE_URL", "http://127.0.0.1:8000")
 REQUEST_TIMEOUT = 120
-POLL_INTERVAL = 3
+POLL_INTERVAL = 1
 DONE_STATUSES = {"ready", "failed"}
 
 # Internal prompts that should never show up in the chat
-HIDDEN_PREFIXES = ("Extract these details from the website:",)
 HIDDEN_MARKERS = ("Wait while we read its pages",)
 
 
@@ -64,7 +63,7 @@ html, body, .stApp, [data-testid="stAppViewContainer"], [data-testid="stMain"] {
     color: var(--text);
 }
 [data-testid="stHeader"] { background: transparent; }
-[data-testid="stToolbar"], footer { visibility: hidden; }
+footer { visibility: hidden; }
 .block-container { max-width: 860px; padding: 2rem 1.5rem 6rem; }
 
 h1, h2, h3 { color: var(--text); letter-spacing: -0.02em; }
@@ -721,6 +720,7 @@ def show_sidebar(sites):
         pending = st.session_state.pop("_pending_site", None)
         if pending in by_id:
             st.session_state["workspace_site_id"] = pending
+            st.session_state["_show_add_site"] = False
 
         if by_id:
             active_site_id = st.selectbox(
@@ -735,7 +735,19 @@ def show_sidebar(sites):
             if details.get("error"):
                 st.warning(str(details["error"]))
 
-        add_site_form(expanded=not by_id)
+        if st.button(
+            "➕ Add another website",
+            key="open_add_site",
+            type="primary",
+            use_container_width=True,
+        ):
+            st.session_state["_show_add_site"] = True
+
+        if not by_id:
+            st.session_state["_show_add_site"] = True
+
+        if st.session_state.get("_show_add_site", False):
+            add_site_form(expanded=True)
 
         if active_site_id is not None:
             with st.expander("Indexed pages"):
@@ -743,7 +755,7 @@ def show_sidebar(sites):
 
         st.divider()
         if st.button("Log out", use_container_width=True):
-            for key in ("token", "workspace_site_id", "requested_details", "voice_session"):
+            for key in ("token", "workspace_site_id", "voice_session"):
                 st.session_state.pop(key, None)
             st.rerun()
 
@@ -754,34 +766,17 @@ def show_sidebar(sites):
 # Chat page
 # ---------------------------------------------------------------
 
-def is_hidden(role, content):
+def is_hidden(content):
     text = content.strip()
-    if role == "user" and text.startswith(HIDDEN_PREFIXES):
-        return True
     return any(marker in text for marker in HIDDEN_MARKERS)
 
 
 def visible_messages(messages):
-    visible = []
-    skip_next_answer = False
-
-    for message in messages:
-        role = str(message.get("role", ""))
-        content = str(message.get("content", ""))
-
-        # Hide the extraction question and its answer
-        if role == "user" and content.strip().startswith(HIDDEN_PREFIXES):
-            skip_next_answer = True
-            continue
-        if role == "assistant" and skip_next_answer:
-            skip_next_answer = False
-            continue
-
-        if is_hidden(role, content):
-            continue
-        visible.append(message)
-
-    return visible
+    return [
+        message
+        for message in messages
+        if not is_hidden(str(message.get("content", "")))
+    ]
 
 
 def render_message(message):
@@ -798,69 +793,6 @@ def render_message(message):
                     st.write(source)
 
 
-def parse_details(raw):
-    cleaned = raw.replace(";", ",").replace("\n", ",")
-    return [part.strip() for part in cleaned.split(",") if part.strip()]
-
-
-def render_metadata_table(metadata):
-    st.table(
-        [
-            {"Detail": name, "Extracted value": "null" if value is None else value}
-            for name, value in metadata.items()
-        ]
-    )
-
-
-def run_extraction(site_id, requested):
-    details = parse_details(requested)
-    if not details:
-        st.error("Enter at least one detail to extract.")
-        return
-
-    with st.spinner("Extracting and saving metadata..."):
-        response = api(
-            "POST", f"/sites/{site_id}/metadata/extract", json={"details": details}
-        )
-
-    if not response.ok:
-        st.error(error_text(response))
-        return
-
-    try:
-        metadata = response.json().get("metadata")
-    except (ValueError, AttributeError):
-        st.error("The server returned an invalid metadata response.")
-        return
-
-    if not isinstance(metadata, dict):
-        st.error("The server response did not contain metadata.")
-        return
-
-    st.success("Metadata saved.")
-    render_metadata_table(metadata)
-
-
-def show_extraction(site_id, site):
-    with st.expander("Extract specific details"):
-        with st.form("extract_details_form"):
-            requested = st.text_area(
-                "What details do you want?",
-                placeholder="For example: price, contact email, and return policy",
-                key="requested_details",
-            )
-            submitted = st.form_submit_button(
-                "Extract", type="primary", use_container_width=True
-            )
-        if submitted:
-            run_extraction(site_id, requested)
-
-    stored = site.get("metadata")
-    if isinstance(stored, dict) and stored:
-        with st.expander("Stored website metadata"):
-            render_metadata_table(stored)
-
-
 def show_chat(sites, site_id):
     by_id = sites_by_id(sites)
 
@@ -875,8 +807,6 @@ def show_chat(sites, site_id):
     if str(site.get("status", "")).lower() != "ready":
         st.info("Chat is available once this website finishes crawling.")
         return
-
-    show_extraction(site_id, site)
 
     messages = fetch_items(
         "/history", "messages", params={"site_id": site_id, "limit": 50, "offset": 0}

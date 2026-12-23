@@ -9,18 +9,29 @@ and lets signed-in users ask questions about that content.
 
 - User sign-up and login with password hashing and JWT authentication.
 - Crawl one page (`specific`) or linked pages across a site (`whole`).
-- Extract readable page text, titles, headings, email addresses, phone numbers,
-  social links, and footer details.
+- Whole-site crawling also discovers same-site pages listed in XML sitemaps.
+- Extract visible page text, tables, image alt text and captions, form labels
+  and public field values, titles, headings, contacts, and footer details.
+- Image-caption questions are grounded in image/caption chunks; if multiple
+  pages could match, the assistant asks which page or image you mean.
 - Split text into overlapping chunks and create 384-dimensional embeddings.
-- Answer questions with semantic vector search, cross-encoder reranking, and a
-  Groq-hosted language model.
+- Answer questions with PostgreSQL full-text keyword search, cross-encoder
+  reranking, and a Groq-hosted language model.
 - Live voice conversations with LiveKit, Deepgram speech recognition, and
   spoken answers.
-- View indexed pages and chat history; extract requested site metadata.
+- View indexed pages and chat history.
 - Optional Playwright Chromium crawling for JavaScript-heavy sites.
 
-Chat uses semantic search, not hybrid keyword/vector search. The standalone
-scraper menu has a separate simple keyword search.
+The scraper does not read text embedded inside images (OCR) or download linked
+PDFs and other non-HTML documents. Hidden, password, and file-upload form fields
+are excluded. A crawl is limited to 500 pages; pages that the server blocks or
+does not return successfully are skipped. JavaScript-heavy sites may require
+the optional Chromium crawler described below.
+
+Chat and voice retrieval combine PostgreSQL full-text keyword search with
+pgvector cosine-similarity search using reciprocal-rank fusion. Chat then
+cross-encoder reranks the results. The standalone scraper menu has a separate
+simple keyword search.
 
 ## 3. Architecture and Schema
 ## Architecture
@@ -189,7 +200,7 @@ keyword search.
 │   │   ├── chat.py                   # Chat jobs and chat responses
 │   │   ├── history.py                # Chat history endpoint
 │   │   ├── login.py                  # Signup and login endpoints
-│   │   └── scraper.py                # Scraping, site, and metadata endpoints
+│   │   └── scraper.py                # Scraping and site endpoints
 │   ├── schemas/
 │   │   ├── __init__.py
 │   │   ├── chat.py                   # Chat request/response schemas

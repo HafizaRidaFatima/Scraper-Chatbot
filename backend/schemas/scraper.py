@@ -1,7 +1,7 @@
 from datetime import datetime
-from typing import Any, Literal
+from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, HttpUrl
+from pydantic import BaseModel, ConfigDict, HttpUrl
 
 class ScrapeRequest(BaseModel):
     url: HttpUrl
@@ -20,10 +20,6 @@ class SiteInfo(BaseModel):
     status: str
     error: str | None = None
     pages_count: int
-    metadata: dict[str, Any] = Field(
-        default_factory=dict,
-        validation_alias="site_metadata",
-    )
     created_at: datetime
 
 
@@ -35,11 +31,3 @@ class SitePageInfo(BaseModel):
     extraction_status: str
     extracted_chars: int
     created_at: datetime
-
-
-class MetadataExtractionRequest(BaseModel):
-    details: list[str] = Field(min_length=1, max_length=20)
-
-
-class SiteMetadataResponse(BaseModel):
-    metadata: dict[str, str | None]

@@ -1,11 +1,12 @@
 import re
 
+from sqlalchemy import or_
 from sqlalchemy.orm import Session
 
 from backend.database.models import Message
 from backend.ingestion.vector_store import search
 
-TOP_K = 20
+TOP_K = 10
 MAX_OVERVIEW_CHUNKS = 12  # hard cap so overview questions can't burn the daily token quota
 
 _OVERVIEW_PATTERNS = (
@@ -17,9 +18,38 @@ _OVERVIEW_PATTERNS = (
     r"(?:(?:the|this)\s+)?(?:website|site)\b",
     r"\bwhat\s+(?:is|does)\s+(?:on|this)\s+(?:the\s+)?(?:website|site)\b",
 )
+_VISUAL_TERMS = re.compile(r"\b(?:image|picture|photo|tasveer)\b", re.IGNORECASE)
+_CAPTION_TERMS = re.compile(
+    r"\b(?:caption|title|alt|text|below|under|beneath|neeche|nechy|niche)\b",
+    re.IGNORECASE,
+)
+MAX_VISUAL_CHUNKS = 30
+
+
+def is_visual_caption_question(question: str) -> bool:
+    return bool(
+        _VISUAL_TERMS.search(question)
+        and _CAPTION_TERMS.search(question)
+    )
 
 
 def retrieve(db: Session, site_id: int, question: str) -> list[Message]:
+    if is_visual_caption_question(question):
+        return (
+            db.query(Message)
+            .filter(
+                Message.site_id == site_id,
+                or_(
+                    Message.content.ilike("%Caption %"),
+                    Message.content.ilike("%Image % alt:%"),
+                    Message.content.ilike("%Image % title:%"),
+                ),
+            )
+            .order_by(Message.id.asc())
+            .limit(MAX_VISUAL_CHUNKS)
+            .all()
+        )
+
     return search(db, site_id, question, k=TOP_K)
 
 

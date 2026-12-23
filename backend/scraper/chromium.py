@@ -5,16 +5,23 @@ Opens a real Chromium browser, so it is slower than fetcher.py.
 
 """
 
+import httpx
+
 from playwright.sync_api import (
     Error as PlaywrightError,
     TimeoutError as PlaywrightTimeoutError,
     sync_playwright,
 )
 
-from backend.scraper.fetcher import crawl_site
+from backend.scraper.fetcher import (
+    HEADERS,
+    TIMEOUT_SECONDS,
+    crawl_site,
+    discover_sitemap_urls,
+)
 
 PAGE_TIMEOUT_MS = 15_000
-NETWORK_IDLE_TIMEOUT_MS = 3_000
+NETWORK_IDLE_TIMEOUT_MS = 6_000
 
 
 def _block_heavy_files(route):
@@ -47,6 +54,18 @@ def crawl(url):
                     pass
                 return page.url, page.content()
 
-            yield from crawl_site(url, load_page)
+            with httpx.Client(
+                headers=HEADERS,
+                timeout=TIMEOUT_SECONDS,
+                follow_redirects=True,
+            ) as sitemap_client:
+                yield from crawl_site(
+                    url,
+                    load_page,
+                    lambda start_url: discover_sitemap_urls(
+                        sitemap_client,
+                        start_url,
+                    ),
+                )
         finally:
             browser.close()
